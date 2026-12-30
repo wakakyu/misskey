@@ -89,11 +89,10 @@ export class SigninWithPasskeyApiService {
 				this.logger.warn('Recieved signin with passkey request from localhost IP address for rate limiting in production environment. This is likely due to an improper trustProxy setting in the config file.');
 			}
 
-			try {
 			// Not more than 1 API call per 250ms and not more than 100 attempts per 30min
 			// NOTE: 1 Sign-in require 2 API calls
-				await this.rateLimiterService.limit({ key: 'signin-with-passkey', duration: 60 * 30 * 1000, max: 200, minInterval: 250 }, getIpHash(request.ip));
-			} catch (_) {
+			const rateLimit = await this.rateLimiterService.limit({ key: 'signin-with-passkey', duration: 60 * 30 * 1000, max: 200, minInterval: 250 }, getIpHash(request.ip));
+			if (rateLimit != null) {
 				reply.code(429);
 				return {
 					error: {
@@ -151,7 +150,7 @@ export class SigninWithPasskeyApiService {
 			host: IsNull(),
 		}) as MiLocalUser | null;
 
-		if (user == null) {
+		if (user == null || user.isDeleted) {
 			return error(403, {
 				id: '652f899f-66d4-490e-993e-6606c8ec04c3',
 			});

@@ -19,12 +19,15 @@ import { MiUser } from '@/models/_.js';
 import { IdentifiableError } from '@/misc/identifiable-error.js';
 import type {
 	AuthenticationResponseJSON,
-	AuthenticatorTransportFuture,
 	CredentialDeviceType,
 	PublicKeyCredentialCreationOptionsJSON,
 	PublicKeyCredentialRequestOptionsJSON,
 	RegistrationResponseJSON,
 } from '@simplewebauthn/server';
+
+function isValidCredentialId(response: AuthenticationResponseJSON): boolean {
+	return typeof response?.id === 'string' && response.id !== '';
+}
 
 @Injectable()
 export class WebAuthnService {
@@ -66,7 +69,7 @@ export class WebAuthnService {
 			userID: isoUint8Array.fromUTF8String(userId),
 			userName: userName,
 			userDisplayName: userDisplayName,
-			excludeCredentials: keys.map(key => (<{ id: string; transports?: AuthenticatorTransportFuture[]; }>{
+			excludeCredentials: keys.map(key => (<{ id: string; transports?: string[]; }>{
 				id: key.id,
 				transports: key.transports ?? undefined,
 			})),
@@ -91,7 +94,7 @@ export class WebAuthnService {
 		userVerified: boolean;
 		credentialDeviceType: CredentialDeviceType;
 		credentialBackedUp: boolean;
-		transports?: AuthenticatorTransportFuture[];
+		transports?: string[];
 	}> {
 		const challenge = await this.redisClient.get(`webauthn:registrationChallenge:${userId}`);
 
@@ -151,7 +154,7 @@ export class WebAuthnService {
 
 		const authenticationOptions = await generateAuthenticationOptions({
 			rpID: relyingParty.rpId,
-			allowCredentials: keys.map(key => (<{ id: string; transports?: AuthenticatorTransportFuture[]; }>{
+			allowCredentials: keys.map(key => (<{ id: string; transports?: string[]; }>{
 				id: key.id,
 				transports: key.transports ?? undefined,
 			})),
@@ -194,6 +197,10 @@ export class WebAuthnService {
 			throw new IdentifiableError('2d16e51c-007b-4edd-afd2-f7dd02c947f6', `challenge '${context}' not found`);
 		}
 
+		if (!isValidCredentialId(response)) {
+			throw new IdentifiableError('36b96a7d-b547-412d-aeed-2d611cdc8cdc', 'Unknown Webauthn key');
+		}
+
 		const key = await this.userSecurityKeysRepository.findOneBy({
 			id: response.id,
 		});
@@ -215,7 +222,7 @@ export class WebAuthnService {
 					id: key.id,
 					publicKey: Buffer.from(key.publicKey, 'base64url'),
 					counter: key.counter,
-					transports: key.transports ? key.transports as AuthenticatorTransportFuture[] : undefined,
+					transports: key.transports ?? undefined,
 				},
 				requireUserVerification: true,
 			});
@@ -230,7 +237,7 @@ export class WebAuthnService {
 		}
 
 		await this.userSecurityKeysRepository.update({
-			id: response.id,
+			id: key.id,
 		}, {
 			lastUsed: new Date(),
 			counter: authenticationInfo.newCounter,
@@ -249,6 +256,10 @@ export class WebAuthnService {
 			throw new IdentifiableError('2d16e51c-007b-4edd-afd2-f7dd02c947f6', 'challenge not found');
 		}
 
+		if (!isValidCredentialId(response)) {
+			throw new IdentifiableError('36b96a7d-b547-412d-aeed-2d611cdc8cdc', 'unknown key');
+		}
+
 		const key = await this.userSecurityKeysRepository.findOneBy({
 			id: response.id,
 			userId: userId,
@@ -259,6 +270,8 @@ export class WebAuthnService {
 		}
 
 		// マイグレーション
+		// 変換後の公開鍵は検証に成功してから保存する
+		let migratedPublicKey: string | null = null;
 		if (key.counter === 0 && key.publicKey.length === 87) {
 			const cert = new Uint8Array(Buffer.from(key.publicKey, 'base64url'));
 			if (cert[0] === 0x04) { // 前の実装ではいつも 0x04 で始まっていた
@@ -272,12 +285,7 @@ export class WebAuthnService {
 				cborMap.set(-3, cert.slice(halfLength + 1)); // y
 
 				const cborPubKey = Buffer.from(isoCBOR.encode(cborMap)).toString('base64url');
-				await this.userSecurityKeysRepository.update({
-					id: response.id,
-					userId: userId,
-				}, {
-					publicKey: cborPubKey,
-				});
+				migratedPublicKey = cborPubKey;
 				key.publicKey = cborPubKey;
 			}
 		}
@@ -295,7 +303,7 @@ export class WebAuthnService {
 					id: key.id,
 					publicKey: Buffer.from(key.publicKey, 'base64url'),
 					counter: key.counter,
-					transports: key.transports ? key.transports as AuthenticatorTransportFuture[] : undefined,
+					transports: key.transports ?? undefined,
 				},
 				requireUserVerification: true,
 			});
@@ -311,9 +319,10 @@ export class WebAuthnService {
 		}
 
 		await this.userSecurityKeysRepository.update({
-			id: response.id,
+			id: key.id,
 			userId: userId,
 		}, {
+			...(migratedPublicKey != null ? { publicKey: migratedPublicKey } : {}),
 			lastUsed: new Date(),
 			counter: authenticationInfo.newCounter,
 			credentialDeviceType: authenticationInfo.credentialDeviceType,

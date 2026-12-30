@@ -83,6 +83,12 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				throw new ApiError(meta.errors.cannotTranslateInvisibleNote);
 			}
 
+			// makeNotesHiddenBefore などで中身が隠されるノート
+			const packedNote = await this.noteEntityService.pack(note, me);
+			if (packedNote.isHidden) {
+				throw new ApiError(meta.errors.cannotTranslateInvisibleNote);
+			}
+
 			let text = note.text ?? '';
 			if (note.cw != null) {
 				text = `${note.cw}\n-----\n${text}`;
@@ -97,7 +103,12 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			}
 
 			let targetLang = ps.targetLang;
-			if (targetLang.includes('-')) targetLang = targetLang.split('-')[0];
+			if (/^zh-(hant|tw|hk|mo)\b/i.test(targetLang)) {
+				// DeepL translates plain "ZH" into Simplified Chinese, so Traditional Chinese needs the explicit "ZH-HANT" code
+				targetLang = 'ZH-HANT';
+			} else if (targetLang.includes('-')) {
+				targetLang = targetLang.split('-')[0];
+			}
 
 			const params = new URLSearchParams();
 			params.append('text', text);
